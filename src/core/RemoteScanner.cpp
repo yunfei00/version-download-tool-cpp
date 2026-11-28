@@ -51,7 +51,9 @@ void RemoteScanner::requestNextDirectory() {
     }
     visitedDirs_.insert(dirKey);
 
-    auto *reply = network_.get(QNetworkRequest(dir.url));
+    QNetworkRequest request(dir.url);
+    request.setTransferTimeout(30000);
+    auto *reply = network_.get(request);
     connect(reply, &QNetworkReply::finished, this, [this, reply, dir]() {
         if (reply->error() != QNetworkReply::NoError) {
             emit logMessage(QStringLiteral("扫描目录失败：%1，原因：%2").arg(dir.url.toString(), reply->errorString()));
@@ -98,18 +100,27 @@ void RemoteScanner::handleDirectoryResponse(const QUrl &dirUrl, const QString &r
             continue;
         }
 
+        const QString rootPath = baseUrl_.adjusted(QUrl::NormalizePathSegments).path();
+        const QString resolvedPath = resolved.adjusted(QUrl::NormalizePathSegments).path();
+        if (!resolvedPath.startsWith(rootPath) || resolvedPath == rootPath) continue;
+        const QString relative = resolvedPath.mid(rootPath.size());
+        if (relative.contains(':') || relative.contains('\\') || relative.split('/').contains("..")) continue;
         if (isLikelyDirectoryLink(cleaned)) {
             QString dirName = cleaned;
             if (dirName.endsWith('/')) dirName.chop(1);
             dirName = dirName.section('/', -1);
-            pendingDirs_.enqueue({resolved, relativePrefix + dirName + '/'});
+            pendingDirs_.enqueue({resolved, relative});
             continue;
         }
 
         RemoteFileItem item;
         item.url = resolved;
         item.name = cleaned.section('/', -1);
-        item.relativePath = relativePrefix + item.name;
+        item.relativePath = relative;
+        item.name = relative.section('/', -1);
+        bool duplicate = false;
+        for (const auto &existing : items_) if (existing.relativePath == relative) { duplicate = true; break; }
+        if (duplicate) continue;
         item.size = -1;
 
         const QString trailing = match.captured(3);
@@ -124,7 +135,8 @@ void RemoteScanner::handleDirectoryResponse(const QUrl &dirUrl, const QString &r
             else if (unit == QStringLiteral("MB")) v *= 1024.0 * 1024.0;
             else if (unit == QStringLiteral("GB")) v *= 1024.0 * 1024.0 * 1024.0;
             else if (unit == QStringLiteral("TB")) v *= 1024.0 * 1024.0 * 1024.0 * 1024.0;
-            item.size = static_cast<qint64>(v);
+            // Directory listings round sizes; never use them for equality checks.
+            Q_UNUSED(v);
         }
 
         items_.append(item);
