@@ -36,6 +36,7 @@ void DownloadManager::stop() {
 
 void DownloadManager::startNext() {
     if (stopped_) {
+        currentIndex_ = items_.size();
         statsTimer_.stop();
         updateStatisticsTick();
         emit allFinished();
@@ -83,7 +84,7 @@ void DownloadManager::startNext() {
         emitStatistics();
         currentTask_->deleteLater();
         currentTask_ = nullptr;
-        startNext();
+        QTimer::singleShot(0, this, &DownloadManager::startNext);
     });
     currentTask_->start();
 }
