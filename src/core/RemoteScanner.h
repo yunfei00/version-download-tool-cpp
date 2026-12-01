@@ -15,6 +15,7 @@ public:
     void scan(const QUrl &baseUrl, bool verifySsl = true);
 
 signals:
+    void scanFailed(const QString &message);
     void logMessage(const QString &message);
     void scanFinished(const QList<RemoteFileItem> &items);
 

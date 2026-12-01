@@ -1,6 +1,7 @@
 #pragma once
 
-#include <QFile>
+#include <QSaveFile>
+#include <QTimer>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QObject>
@@ -25,7 +26,10 @@ private:
     RemoteFileItem m_item;
     QString m_localRoot;
     QNetworkReply *m_reply = nullptr;
-    QFile m_outputFile;
+    QSaveFile *m_outputFile = nullptr;
+    int m_attempt = 0;
+    QString m_writeError;
+    void drain();
     QNetworkAccessManager *m_manager = nullptr;
     qint64 m_lastReceived = 0;
     bool m_canceled = false;

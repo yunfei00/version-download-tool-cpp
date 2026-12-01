@@ -3,6 +3,7 @@
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QHash>
+#include <QSet>
 #include <QElapsedTimer>
 #include <QTimer>
 
@@ -18,6 +19,8 @@ public:
         int finishedFiles = 0;
         int failedFiles = 0;
         int skippedFiles = 0;
+        int stoppedFiles = 0;
+        int activeFiles = 0;
         qint64 totalKnownBytes = 0;
         qint64 downloadedBytes = 0;
         qint64 currentSpeedBytesPerSecond = 0;
@@ -51,6 +54,8 @@ private:
     int currentIndex_ = -1;
     bool stopped_ = false;
     QHash<int, DownloadTask *> active_;
+    QSet<QString> destinations_;
+    QHash<int,int> progress_;
     bool running_ = false;
     bool verifySsl_ = true;
     int concurrency_ = 4;

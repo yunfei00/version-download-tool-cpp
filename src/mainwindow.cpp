@@ -1,6 +1,11 @@
 #include "mainwindow.h"
 
 #include <QDateTime>
+#include <QCloseEvent>
+#include <QMessageBox>
+#include <QDesktopServices>
+#include <QStandardPaths>
+#include <QFile>
 #include <QCheckBox>
 #include <QSpinBox>
 #include <QSignalBlocker>
@@ -33,9 +38,15 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     downloader_ = new DownloadManager(this);
 
     connect(scanner_, &RemoteScanner::logMessage, this, &MainWindow::appendLog);
+    connect(scanner_, &RemoteScanner::scanFailed, this, [this](const QString &error) {
+        autoStartDownloadAfterScan_ = false;
+        applyState(UiState::Failed);
+        appendLog(error);
+    });
     connect(scanner_, &RemoteScanner::scanFinished, this, [this](const QList<RemoteFileItem> &items) {
         model_->setItems(items);
         applyState(UiState::Ready);
+        if (items.isEmpty()) { autoStartDownloadAfterScan_ = false; return; }
         if (autoStartDownloadAfterScan_) {
             autoStartDownloadAfterScan_ = false;
             startDownload();
@@ -148,6 +159,14 @@ void MainWindow::setupUi() {
     mainLayout->addWidget(overallProgress_);
     mainLayout->addWidget(logOutput_, 1);
 
+    logOutput_->setMaximumBlockCount(3000);
+    connect(remoteUrlEdit_, &QLineEdit::editingFinished, this, &MainWindow::saveSettings);
+    connect(localDirEdit_, &QLineEdit::editingFinished, this, &MainWindow::saveSettings);
+    auto *openDir = new QPushButton(QStringLiteral("打开保存目录"), configGroup);
+    actionRowLayout->addWidget(openDir);
+    connect(openDir, &QPushButton::clicked, this, [this]() {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(localDirEdit_->text()));
+    });
     connect(chooseDirButton_, &QPushButton::clicked, this, &MainWindow::chooseDirectory);
     connect(scanButton_, &QPushButton::clicked, this, &MainWindow::scanVersions);
     connect(downloadButton_, &QPushButton::clicked, this, &MainWindow::startDownload);
@@ -157,17 +176,24 @@ void MainWindow::setupUi() {
 
 void MainWindow::appendLog(const QString &message) {
     const QString ts = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd hh:mm:ss"));
-    logOutput_->appendPlainText(QStringLiteral("[%1] %2").arg(ts, message));
+    const auto line = QStringLiteral("[%1] %2").arg(ts, message);
+    logOutput_->appendPlainText(line);
+    const auto dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    if (QDir().mkpath(dir)) {
+        QFile log(QDir(dir).filePath("download.log"));
+        if (log.open(QIODevice::Append)) log.write((line + '\n').toUtf8());
+    }
 }
 
 void MainWindow::chooseDirectory() {
     const QString selected = QFileDialog::getExistingDirectory(this, QStringLiteral("选择保存目录"), localDirEdit_->text());
-    if (!selected.isEmpty()) localDirEdit_->setText(selected);
+    if (!selected.isEmpty()) { localDirEdit_->setText(selected); saveSettings(); }
 }
 
 void MainWindow::scanVersions() {
     QUrl url;
     if (!validateInputs(&url)) return;
+    autoStartDownloadAfterScan_ = false;
     model_->setItems({});
     applyState(UiState::Scanning);
     saveSettings();
@@ -249,10 +275,10 @@ void MainWindow::updateStatsUi(const DownloadManager::Statistics &stats) {
         }
         if (unknown > 0) totalSize += QStringLiteral(" + %1个未知文件").arg(unknown);
     }
-    statsLabel_->setText(QStringLiteral("文件 %1/%2 失败:%3 跳过:%4 | 总大小:%5 | 已下载:%6 | 速度:%7/s | 已用:%8 | 剩余:%9")
+    statsLabel_->setText(QStringLiteral("文件 %1/%2 失败:%3 跳过:%4 | 总大小:%5 | 已下载:%6 | 速度:%7/s | 已用:%8 | 剩余:%9 | 并发:%10 停止:%11")
                              .arg(stats.finishedFiles).arg(stats.totalFiles).arg(stats.failedFiles).arg(stats.skippedFiles)
                              .arg(totalSize).arg(formatBytes(stats.downloadedBytes)).arg(formatBytes(stats.currentSpeedBytesPerSecond))
-                             .arg(formatDuration(stats.elapsedSeconds)).arg(stats.estimatedRemainingSeconds >= 0 ? formatDuration(stats.estimatedRemainingSeconds) : QStringLiteral("未知")));
+                             .arg(formatDuration(stats.elapsedSeconds)).arg(stats.estimatedRemainingSeconds >= 0 ? formatDuration(stats.estimatedRemainingSeconds) : QStringLiteral("未知")).arg(stats.activeFiles).arg(stats.stoppedFiles));
     int progress = 0;
     if (stats.totalKnownBytes > 0) progress = static_cast<int>((stats.downloadedBytes * 100) / stats.totalKnownBytes);
     else if (stats.totalFiles > 0) progress = (stats.finishedFiles * 100) / stats.totalFiles;
@@ -299,4 +325,13 @@ void MainWindow::saveSettings() {
     s.setValue(QStringLiteral("concurrency"), concurrency_->value());
     s.setValue(QStringLiteral("remoteUrl"), remoteUrlEdit_->text().trimmed());
     s.setValue(QStringLiteral("localDir"), localDirEdit_->text().trimmed());
+}
+
+void MainWindow::closeEvent(QCloseEvent *event) {
+    if (state_ == UiState::Scanning || downloader_->isDownloading()) {
+        QMessageBox::information(this, QStringLiteral("任务运行中"), QStringLiteral("请等待扫描结束或停止下载后再关闭。"));
+        event->ignore(); return;
+    }
+    saveSettings();
+    event->accept();
 }
