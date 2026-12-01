@@ -1,6 +1,7 @@
 #include "RemoteScanner.h"
 
 #include <QNetworkReply>
+#include <QSslError>
 #include <QRegularExpression>
 
 namespace {
@@ -19,7 +20,9 @@ bool shouldSkipHref(const QString &href) {
 
 RemoteScanner::RemoteScanner(QObject *parent) : QObject(parent) {}
 
-void RemoteScanner::scan(const QUrl &baseUrl) {
+void RemoteScanner::scan(const QUrl &baseUrl, bool verifySsl) {
+    verifySsl_ = verifySsl;
+    network_.clearAccessCache();
     items_.clear();
     pendingDirs_.clear();
     visitedDirs_.clear();
@@ -51,12 +54,20 @@ void RemoteScanner::requestNextDirectory() {
     }
     visitedDirs_.insert(dirKey);
 
-    auto *reply = network_.get(QNetworkRequest(dir.url));
+    QNetworkRequest request(dir.url);
+    request.setTransferTimeout(30000);
+    auto *reply = network_.get(request);
+    connect(reply, &QNetworkReply::sslErrors, this, [this, reply](const QList<QSslError> &errors) {
+        for (const auto &error : errors) emit logMessage(QStringLiteral("SSL: %1").arg(error.errorString()));
+        if (!verifySsl_) reply->ignoreSslErrors();
+    });
     connect(reply, &QNetworkReply::finished, this, [this, reply, dir]() {
         if (reply->error() != QNetworkReply::NoError) {
             emit logMessage(QStringLiteral("扫描目录失败：%1，原因：%2").arg(dir.url.toString(), reply->errorString()));
+            const auto error = reply->errorString();
             reply->deleteLater();
-            requestNextDirectory();
+            pendingDirs_.clear();
+            emit scanFailed(error);
             return;
         }
 
@@ -98,6 +109,7 @@ void RemoteScanner::handleDirectoryResponse(const QUrl &dirUrl, const QString &r
             continue;
         }
 
+        if (resolved.scheme() != baseUrl_.scheme() || !resolved.path().startsWith(baseUrl_.path())) continue;
         if (isLikelyDirectoryLink(cleaned)) {
             QString dirName = cleaned;
             if (dirName.endsWith('/')) dirName.chop(1);

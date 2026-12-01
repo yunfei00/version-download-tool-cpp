@@ -1,19 +1,28 @@
 #include "DownloadManager.h"
 
 #include "DownloadTask.h"
+#include <QDir>
 
 DownloadManager::DownloadManager(QObject *parent) : QObject(parent) {}
 
-bool DownloadManager::isDownloading() const { return currentTask_ != nullptr || (currentIndex_ >= 0 && currentIndex_ < items_.size()); }
+bool DownloadManager::isDownloading() const { return running_; }
 
 DownloadManager::Statistics DownloadManager::statistics() const { return stats_; }
 
-void DownloadManager::start(const QList<RemoteFileItem> &items, const QString &localRoot) {
+void DownloadManager::start(const QList<RemoteFileItem> &items, const QString &localRoot, bool verifySsl, int concurrency) {
+    if (running_) return;
+    running_ = true;
+    verifySsl_ = verifySsl;
+    concurrency_ = qBound(1, concurrency, 6);
+    network_.clearAccessCache();
     items_ = items;
     localRoot_ = localRoot;
     currentIndex_ = -1;
     stopped_ = false;
     resetStatistics();
+    destinations_.clear();
+    progress_.clear();
+    rowBytes_.clear();
     stats_.totalFiles = items_.size();
     for (int i = 0; i < items_.size(); ++i) {
         const RemoteFileItem &item = items_.at(i);
@@ -30,62 +39,69 @@ void DownloadManager::start(const QList<RemoteFileItem> &items, const QString &l
 
 void DownloadManager::stop() {
     stopped_ = true;
-    if (currentTask_) currentTask_->cancel();
+    const auto tasks = active_.values();
+    for (auto *task : tasks) task->cancel();
+    startNext();
     emit logMessage(QStringLiteral("收到停止下载请求"));
 }
 
 void DownloadManager::startNext() {
-    if (stopped_) {
-        statsTimer_.stop();
-        updateStatisticsTick();
-        emit allFinished();
-        return;
-    }
-
-    ++currentIndex_;
-    if (currentIndex_ >= items_.size()) {
-        statsTimer_.stop();
-        updateStatisticsTick();
-        emit logMessage(QStringLiteral("全部下载任务已处理完成"));
-        emit allFinished();
-        return;
-    }
-
-    emit currentRowChanged(currentIndex_);
-    emit rowStatusChanged(currentIndex_, QStringLiteral("下载中"), 0);
-    emit logMessage(QStringLiteral("开始下载：%1").arg(items_[currentIndex_].relativePath));
-
-    currentTask_ = new DownloadTask(items_[currentIndex_], localRoot_, &network_, this);
-    connect(currentTask_, &DownloadTask::progressChanged, this, [this](int p) {
-        emit rowStatusChanged(currentIndex_, QStringLiteral("下载中"), p);
-    });
-    connect(currentTask_, &DownloadTask::bytesReceivedDelta, this, [this](qint64 delta) {
-        stats_.downloadedBytes += delta;
-        bytesSinceLastTick_ += delta;
-        emitStatistics();
-    });
-    connect(currentTask_, &DownloadTask::finished, this, [this](bool ok, const QString &msg, bool skipped) {
-        if (skipped) {
-            emit rowStatusChanged(currentIndex_, QStringLiteral("已存在"), 100);
-            emit logMessage(QStringLiteral("跳过：%1（%2）").arg(items_[currentIndex_].relativePath, msg));
-            ++stats_.skippedFiles;
-            ++stats_.finishedFiles;
-            if (items_[currentIndex_].size > 0) stats_.downloadedBytes += items_[currentIndex_].size;
-        } else if (ok) {
-            emit rowStatusChanged(currentIndex_, QStringLiteral("完成"), 100);
-            emit logMessage(QStringLiteral("完成：%1").arg(items_[currentIndex_].relativePath));
-            ++stats_.finishedFiles;
-        } else {
-            emit rowStatusChanged(currentIndex_, QStringLiteral("失败"), 0);
-            emit logMessage(QStringLiteral("失败：%1，原因：%2").arg(items_[currentIndex_].relativePath, msg));
+    if (!running_) return;
+    while (!stopped_ && active_.size() < concurrency_ && currentIndex_ + 1 < items_.size()) {
+        const int row = ++currentIndex_;
+        const auto key = QDir::cleanPath(items_[row].relativePath).toCaseFolded();
+        if (destinations_.contains(key)) {
             ++stats_.failedFiles;
+            emit rowStatusChanged(row, QStringLiteral("失败"), 0);
+            emit logMessage(QStringLiteral("重复目标路径：%1").arg(key));
+            continue;
         }
-        emitStatistics();
-        currentTask_->deleteLater();
-        currentTask_ = nullptr;
-        startNext();
-    });
-    currentTask_->start();
+        destinations_.insert(key);
+        auto *task = new DownloadTask(items_[row], localRoot_, &network_, this, verifySsl_);
+        active_.insert(row, task);
+        emit currentRowChanged(row);
+        emit rowStatusChanged(row, QStringLiteral("下载中"), 0);
+        emit logMessage(QStringLiteral("开始下载：%1").arg(items_[row].relativePath));
+        connect(task, &DownloadTask::logMessage, this, &DownloadManager::logMessage);
+        connect(task, &DownloadTask::progressChanged, this, [this, row](int progress) {
+            progress_[row] = progress;
+        });
+        connect(task, &DownloadTask::bytesReceivedDelta, this, [this, row](qint64 delta) {
+            stats_.downloadedBytes += delta;
+            if (delta > 0) { bytesSinceLastTick_ += delta; rowBytes_[row] += delta; }
+        });
+        connect(task, &DownloadTask::finished, this, [this, row, task](bool ok, const QString &msg, bool skipped) {
+            if (skipped) {
+                ++stats_.skippedFiles;
+                if (items_[row].size > 0) stats_.downloadedBytes += items_[row].size;
+            }
+            if (ok) ++stats_.finishedFiles;
+            else if (!stopped_) ++stats_.failedFiles;
+            else ++stats_.stoppedFiles;
+            progress_.remove(row);
+            rowBytes_.remove(row);
+            emit rowSpeedChanged(row, 0);
+            emit rowStatusChanged(row, skipped ? QStringLiteral("已存在") : ok ? QStringLiteral("完成") : stopped_ ? QStringLiteral("已停止") : QStringLiteral("失败"), ok ? 100 : 0);
+            emit logMessage(QStringLiteral("%1：%2").arg(items_[row].relativePath, msg));
+            active_.remove(row);
+            task->deleteLater();
+            emitStatistics();
+            QTimer::singleShot(0, this, &DownloadManager::startNext);
+        });
+        QTimer::singleShot(0, task, &DownloadTask::start);
+    }
+    if (active_.isEmpty() && (stopped_ || currentIndex_ + 1 >= items_.size())) {
+        if (stopped_) {
+            for (int row = currentIndex_ + 1; row < items_.size(); ++row) {
+                ++stats_.stoppedFiles;
+                emit rowStatusChanged(row, QStringLiteral("已停止"), 0);
+            }
+        }
+        running_ = false;
+        statsTimer_.stop();
+        updateStatisticsTick();
+        emit allFinished();
+    }
 }
 
 void DownloadManager::resetStatistics() {
@@ -94,6 +110,9 @@ void DownloadManager::resetStatistics() {
 }
 
 void DownloadManager::updateStatisticsTick() {
+    for (auto it = progress_.cbegin(); it != progress_.cend(); ++it) emit rowStatusChanged(it.key(), QStringLiteral("下载中"), it.value());
+    for (auto it = active_.cbegin(); it != active_.cend(); ++it) emit rowSpeedChanged(it.key(), rowBytes_.value(it.key()));
+    rowBytes_.clear();
     stats_.elapsedSeconds = elapsedTimer_.isValid() ? elapsedTimer_.elapsed() / 1000 : 0;
     stats_.currentSpeedBytesPerSecond = bytesSinceLastTick_;
     bytesSinceLastTick_ = 0;
@@ -105,4 +124,4 @@ void DownloadManager::updateStatisticsTick() {
     emitStatistics();
 }
 
-void DownloadManager::emitStatistics() { emit statisticsChanged(stats_); }
+void DownloadManager::emitStatistics() { stats_.activeFiles = active_.size(); emit statisticsChanged(stats_); }

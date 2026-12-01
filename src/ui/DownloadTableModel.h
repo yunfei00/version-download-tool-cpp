@@ -18,6 +18,7 @@ public:
     void setItems(const QList<RemoteFileItem> &items);
     QList<RemoteFileItem> items() const;
     void updateRow(int row, const QString &status, int progress);
+    void updateSpeed(int row, qint64 speed);
     void setCurrentRow(int row);
     int currentRow() const;
 
