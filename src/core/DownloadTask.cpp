@@ -1,6 +1,10 @@
 #include "DownloadTask.h"
 #include <QDir>
 #include <QFileInfo>
+#include <QFile>
+#include <QCryptographicHash>
+#include <QSettings>
+#include <QDateTime>
 #include <QNetworkRequest>
 #include <QSslError>
 #include <QRegularExpression>
@@ -28,7 +32,37 @@ void DownloadTask::start() {
     if (!QDir().mkpath(QFileInfo(target).path())) {
         emit finished(false, QStringLiteral("创建目录失败"), false); return;
     }
-    // Directory listings can contain rounded sizes. Never trust them as exact lengths.
+    // Only skip files previously committed by this tool with matching URL, strong ETag and local metadata.
+    const QString key = QStringLiteral("verified/") + QString::fromLatin1(QCryptographicHash::hash(target.toUtf8(), QCryptographicHash::Sha256).toHex());
+    if (!m_headChecked && QFileInfo(target).isFile()) {
+        m_headChecked = true;
+        QNetworkRequest head(m_item.url);
+        head.setTransferTimeout(30000);
+        head.setRawHeader("Accept-Encoding", "identity");
+        m_reply = m_manager->head(head);
+        connect(m_reply, &QNetworkReply::sslErrors, this, [this](const QList<QSslError> &errors) {
+            for (const auto &error : errors) emit logMessage(error.errorString());
+            if (!m_verifySsl) m_reply->ignoreSslErrors();
+        });
+        connect(m_reply, &QNetworkReply::finished, this, [this, target, key]() {
+            auto *reply = m_reply; m_reply = nullptr;
+            QSettings settings(QStringLiteral("VersionDownloadTool"), QStringLiteral("VersionDownloadTool"));
+            const QFileInfo info(target);
+            const auto tag = reply->rawHeader("ETag");
+            const auto length = reply->header(QNetworkRequest::ContentLengthHeader);
+            const bool same = !m_canceled && reply->error() == QNetworkReply::NoError
+                && reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200
+                && !tag.isEmpty() && !tag.startsWith("W/") && length.isValid()
+                && length.toLongLong() == info.size()
+                && settings.value(key + "/url").toString() == m_item.url.toString()
+                && settings.value(key + "/etag").toByteArray() == tag
+                && settings.value(key + "/mtime").toLongLong() == info.lastModified().toMSecsSinceEpoch();
+            reply->deleteLater();
+            if (same) { emit finished(true, QStringLiteral("已验证的文件未变化"), true); }
+            else start();
+        });
+        return;
+    }
     ++m_attempt;
     m_lastReceived = 0;
     m_writeError.clear();
@@ -51,7 +85,7 @@ void DownloadTask::start() {
     connect(m_reply, &QNetworkReply::downloadProgress, this, [this](qint64 received, qint64 total) {
         if (total > 0) emit progressChanged(int(double(received) * 100 / total));
     });
-    connect(m_reply, &QNetworkReply::finished, this, [this]() {
+    connect(m_reply, &QNetworkReply::finished, this, [this, target, key]() {
         drain();
         auto *reply = m_reply;
         m_reply = nullptr;
@@ -67,13 +101,24 @@ void DownloadTask::start() {
         if (error.isEmpty() && !m_outputFile->commit()) { error = m_outputFile->errorString(); retry = false; }
         if (!error.isEmpty()) m_outputFile->cancelWriting();
         m_outputFile->deleteLater(); m_outputFile = nullptr;
+        if (error.isEmpty()) {
+            QSettings settings(QStringLiteral("VersionDownloadTool"), QStringLiteral("VersionDownloadTool"));
+            settings.setValue(key + "/url", m_item.url.toString());
+            settings.setValue(key + "/etag", reply->rawHeader("ETag"));
+            settings.setValue(key + "/mtime", QFileInfo(target).lastModified().toMSecsSinceEpoch());
+        }
         reply->deleteLater();
         if (error.isEmpty()) { emit progressChanged(100); emit finished(true, QStringLiteral("下载完成"), false); return; }
         emit bytesReceivedDelta(-m_lastReceived);
         if (retry && m_attempt < 4) {
             emit logMessage(QStringLiteral("重试 %1/3：%2").arg(m_attempt).arg(error));
             emit progressChanged(0);
-            QTimer::singleShot(1000 * m_attempt, this, &DownloadTask::start);
+            if (!m_retryTimer) {
+                m_retryTimer = new QTimer(this);
+                m_retryTimer->setSingleShot(true);
+                connect(m_retryTimer, &QTimer::timeout, this, &DownloadTask::start);
+            }
+            m_retryTimer->start(1000 * m_attempt);
         } else emit finished(false, error, false);
     });
 }
@@ -90,4 +135,5 @@ void DownloadTask::drain() {
 void DownloadTask::cancel() {
     m_canceled = true;
     if (m_reply) m_reply->abort();
+    else if (m_retryTimer && m_retryTimer->isActive()) { m_retryTimer->stop(); emit finished(false, QStringLiteral("下载已停止"), false); }
 }

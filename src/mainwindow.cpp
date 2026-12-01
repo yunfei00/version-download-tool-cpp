@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 
 #include <QDateTime>
+#include <QComboBox>
 #include <QCloseEvent>
 #include <QMessageBox>
 #include <QDesktopServices>
@@ -54,16 +55,19 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     });
 
     connect(downloader_, &DownloadManager::logMessage, this, &MainWindow::appendLog);
+    connect(downloader_, &DownloadManager::rowSpeedChanged, this, [this](int row, qint64 speed) { model_->updateSpeed(retryRows_.isEmpty() ? row : retryRows_.value(row, -1), speed); });
     connect(downloader_, &DownloadManager::rowStatusChanged, this, [this](int row, const QString &status, int progress) {
-        model_->updateRow(row, status, progress);
+        model_->updateRow(retryRows_.isEmpty() ? row : retryRows_.value(row, -1), status, progress);
     });
     connect(downloader_, &DownloadManager::currentRowChanged, this, [this](int row) {
+        if (!retryRows_.isEmpty()) row = retryRows_.value(row, -1);
         model_->setCurrentRow(row);
         fileTable_->selectRow(row);
         fileTable_->scrollTo(model_->index(row, 0), QAbstractItemView::PositionAtCenter);
     });
     connect(downloader_, &DownloadManager::statisticsChanged, this, &MainWindow::updateStatsUi);
     connect(downloader_, &DownloadManager::allFinished, this, [this]() {
+        retryRows_.clear();
         model_->setCurrentRow(-1);
         applyState(UiState::Finished);
     });
@@ -85,7 +89,9 @@ void MainWindow::setupUi() {
     auto *configLayout = new QVBoxLayout(configGroup);
 
     auto *remoteLabel = new QLabel(QStringLiteral("远程版本地址"), configGroup);
-    remoteUrlEdit_ = new QLineEdit(configGroup);
+    remoteHistory_ = new QComboBox(configGroup);
+    remoteHistory_->setEditable(true);
+    remoteUrlEdit_ = remoteHistory_->lineEdit();
     remoteUrlEdit_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     remoteUrlEdit_->setMinimumWidth(520);
     remoteUrlEdit_->setFixedHeight(34);
@@ -93,7 +99,9 @@ void MainWindow::setupUi() {
     remoteUrlEdit_->setCursorMoveStyle(Qt::LogicalMoveStyle);
 
     auto *localLabel = new QLabel(QStringLiteral("本地保存目录"), configGroup);
-    localDirEdit_ = new QLineEdit(configGroup);
+    localHistory_ = new QComboBox(configGroup);
+    localHistory_->setEditable(true);
+    localDirEdit_ = localHistory_->lineEdit();
     localDirEdit_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     localDirEdit_->setMinimumWidth(520);
     localDirEdit_->setFixedHeight(34);
@@ -101,7 +109,7 @@ void MainWindow::setupUi() {
     chooseDirButton_ = new QPushButton(QStringLiteral("选择目录"), configGroup);
 
     auto *localRowLayout = new QHBoxLayout();
-    localRowLayout->addWidget(localDirEdit_, 1);
+    localRowLayout->addWidget(localHistory_, 1);
     localRowLayout->addWidget(chooseDirButton_);
 
     scanButton_ = new QPushButton(QStringLiteral("扫描"), configGroup);
@@ -114,10 +122,24 @@ void MainWindow::setupUi() {
     actionRowLayout->addWidget(downloadButton_);
     actionRowLayout->addWidget(stopButton_);
     actionRowLayout->addWidget(clearButton_);
+    retryButton_ = new QPushButton(QStringLiteral("重试失败文件"), configGroup);
+    actionRowLayout->addWidget(retryButton_);
+    connect(retryButton_, &QPushButton::clicked, this, [this]() {
+        if (downloader_->isDownloading() || state_ == UiState::Scanning) return;
+        QList<RemoteFileItem> failed;
+        retryRows_.clear();
+        const auto items = model_->items();
+        for (int i = 0; i < items.size(); ++i) if (items[i].status == QStringLiteral("失败")) {
+            failed.append(items[i]); retryRows_.append(i);
+        }
+        if (failed.isEmpty()) return;
+        applyState(UiState::Downloading);
+        downloader_->start(failed, localDirEdit_->text().trimmed(), verifySsl_->isChecked(), concurrency_->value());
+    });
     actionRowLayout->addStretch();
 
     configLayout->addWidget(remoteLabel);
-    configLayout->addWidget(remoteUrlEdit_);
+    configLayout->addWidget(remoteHistory_);
     configLayout->addWidget(localLabel);
     configLayout->addLayout(localRowLayout);
     auto *options = new QHBoxLayout;
@@ -257,7 +279,7 @@ bool MainWindow::validateInputs(QUrl *urlOut) {
 void MainWindow::applyState(UiState state) {
     state_ = state;
     const bool busy = state == UiState::Scanning || state == UiState::Downloading || state == UiState::Stopping;
-    for (QWidget *widget : QList<QWidget *>{remoteUrlEdit_, localDirEdit_, chooseDirButton_, scanButton_, downloadButton_, clearButton_, verifySsl_, concurrency_})
+    for (QWidget *widget : QList<QWidget *>{remoteHistory_, localHistory_, retryButton_, chooseDirButton_, scanButton_, downloadButton_, clearButton_, verifySsl_, concurrency_})
         widget->setEnabled(!busy);
     stopButton_->setEnabled(state == UiState::Downloading);
 }
@@ -315,12 +337,24 @@ void MainWindow::loadSettings() {
     const QSignalBlocker concurrencyBlock(concurrency_);
     verifySsl_->setChecked(s.value(QStringLiteral("verifySsl"), true).toBool());
     concurrency_->setValue(s.value(QStringLiteral("concurrency"), 4).toInt());
+    remoteHistory_->addItems(s.value(QStringLiteral("remoteHistory")).toStringList());
+    localHistory_->addItems(s.value(QStringLiteral("localHistory")).toStringList());
     remoteUrlEdit_->setText(s.value(QStringLiteral("remoteUrl")).toString());
     localDirEdit_->setText(s.value(QStringLiteral("localDir")).toString());
 }
 
 void MainWindow::saveSettings() {
     QSettings s(QStringLiteral("VersionDownloadTool"), QStringLiteral("VersionDownloadTool"));
+    for (auto *combo : {remoteHistory_, localHistory_}) {
+        const auto value = combo->currentText().trimmed();
+        QStringList history;
+        if (!value.isEmpty()) history.append(value);
+        for (int i = 0; i < combo->count() && history.size() < 15; ++i)
+            if (!history.contains(combo->itemText(i))) history.append(combo->itemText(i));
+        const QSignalBlocker block(combo);
+        combo->clear(); combo->addItems(history); combo->setEditText(value);
+        s.setValue(combo == remoteHistory_ ? "remoteHistory" : "localHistory", history);
+    }
     s.setValue(QStringLiteral("verifySsl"), verifySsl_->isChecked());
     s.setValue(QStringLiteral("concurrency"), concurrency_->value());
     s.setValue(QStringLiteral("remoteUrl"), remoteUrlEdit_->text().trimmed());

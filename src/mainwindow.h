@@ -6,6 +6,7 @@
 #include "core/DownloadManager.h"
 
 class QLineEdit;
+class QComboBox;
 class QCheckBox;
 class QSpinBox;
 class QPushButton;
@@ -47,6 +48,10 @@ private:
 
     QCheckBox *verifySsl_ = nullptr;
     QSpinBox *concurrency_ = nullptr;
+    QComboBox *remoteHistory_ = nullptr;
+    QComboBox *localHistory_ = nullptr;
+    QPushButton *retryButton_ = nullptr;
+    QList<int> retryRows_;
     QLineEdit *remoteUrlEdit_ = nullptr;
     QLineEdit *localDirEdit_ = nullptr;
     QPushButton *chooseDirButton_ = nullptr;

@@ -39,6 +39,7 @@ signals:
     void logMessage(const QString &message);
     void rowStatusChanged(int row, const QString &status, int progress);
     void currentRowChanged(int row);
+    void rowSpeedChanged(int row, qint64 bytesPerSecond);
     void allFinished();
     void statisticsChanged(const DownloadManager::Statistics &stats);
 
@@ -56,6 +57,7 @@ private:
     QHash<int, DownloadTask *> active_;
     QSet<QString> destinations_;
     QHash<int,int> progress_;
+    QHash<int,qint64> rowBytes_;
     bool running_ = false;
     bool verifySsl_ = true;
     int concurrency_ = 4;

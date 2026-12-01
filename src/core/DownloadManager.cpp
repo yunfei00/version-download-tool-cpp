@@ -22,6 +22,7 @@ void DownloadManager::start(const QList<RemoteFileItem> &items, const QString &l
     resetStatistics();
     destinations_.clear();
     progress_.clear();
+    rowBytes_.clear();
     stats_.totalFiles = items_.size();
     for (int i = 0; i < items_.size(); ++i) {
         const RemoteFileItem &item = items_.at(i);
@@ -65,9 +66,9 @@ void DownloadManager::startNext() {
         connect(task, &DownloadTask::progressChanged, this, [this, row](int progress) {
             progress_[row] = progress;
         });
-        connect(task, &DownloadTask::bytesReceivedDelta, this, [this](qint64 delta) {
+        connect(task, &DownloadTask::bytesReceivedDelta, this, [this, row](qint64 delta) {
             stats_.downloadedBytes += delta;
-            if (delta > 0) bytesSinceLastTick_ += delta;
+            if (delta > 0) { bytesSinceLastTick_ += delta; rowBytes_[row] += delta; }
         });
         connect(task, &DownloadTask::finished, this, [this, row, task](bool ok, const QString &msg, bool skipped) {
             if (skipped) {
@@ -78,6 +79,8 @@ void DownloadManager::startNext() {
             else if (!stopped_) ++stats_.failedFiles;
             else ++stats_.stoppedFiles;
             progress_.remove(row);
+            rowBytes_.remove(row);
+            emit rowSpeedChanged(row, 0);
             emit rowStatusChanged(row, skipped ? QStringLiteral("已存在") : ok ? QStringLiteral("完成") : stopped_ ? QStringLiteral("已停止") : QStringLiteral("失败"), ok ? 100 : 0);
             emit logMessage(QStringLiteral("%1：%2").arg(items_[row].relativePath, msg));
             active_.remove(row);
@@ -108,6 +111,8 @@ void DownloadManager::resetStatistics() {
 
 void DownloadManager::updateStatisticsTick() {
     for (auto it = progress_.cbegin(); it != progress_.cend(); ++it) emit rowStatusChanged(it.key(), QStringLiteral("下载中"), it.value());
+    for (auto it = active_.cbegin(); it != active_.cend(); ++it) emit rowSpeedChanged(it.key(), rowBytes_.value(it.key()));
+    rowBytes_.clear();
     stats_.elapsedSeconds = elapsedTimer_.isValid() ? elapsedTimer_.elapsed() / 1000 : 0;
     stats_.currentSpeedBytesPerSecond = bytesSinceLastTick_;
     bytesSinceLastTick_ = 0;

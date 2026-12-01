@@ -5,7 +5,7 @@
 DownloadTableModel::DownloadTableModel(QObject *parent) : QAbstractTableModel(parent) {}
 
 int DownloadTableModel::rowCount(const QModelIndex &parent) const { return parent.isValid() ? 0 : items_.size(); }
-int DownloadTableModel::columnCount(const QModelIndex &parent) const { return parent.isValid() ? 0 : 5; }
+int DownloadTableModel::columnCount(const QModelIndex &parent) const { return parent.isValid() ? 0 : 6; }
 
 QVariant DownloadTableModel::data(const QModelIndex &index, int role) const {
     if (!index.isValid()) return {};
@@ -22,6 +22,7 @@ QVariant DownloadTableModel::data(const QModelIndex &index, int role) const {
         case 2: return formatSize(item.size);
         case 3: return item.status;
         case 4: return QStringLiteral("%1%").arg(item.progress);
+        case 5: return formatSize(item.speed) + QStringLiteral("/s");
         default: return {};
     }
 }
@@ -35,6 +36,7 @@ QVariant DownloadTableModel::headerData(int section, Qt::Orientation orientation
             case 2: return QStringLiteral("大小");
             case 3: return QStringLiteral("状态");
             case 4: return QStringLiteral("进度");
+            case 5: return QStringLiteral("速度");
             default: return {};
         }
     }
@@ -80,4 +82,10 @@ QString DownloadTableModel::formatSize(qint64 size) {
     if (value >= 1024.0) { value /= 1024.0; unit = QStringLiteral("MB"); }
     if (value >= 1024.0) { value /= 1024.0; unit = QStringLiteral("GB"); }
     return QStringLiteral("%1 %2").arg(QString::number(value, 'f', value < 10 ? 2 : 1), unit);
+}
+
+void DownloadTableModel::updateSpeed(int row, qint64 speed) {
+    if (row < 0 || row >= items_.size()) return;
+    items_[row].speed = speed;
+    emit dataChanged(index(row, 5), index(row, 5));
 }

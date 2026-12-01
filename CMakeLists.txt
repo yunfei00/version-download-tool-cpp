@@ -34,3 +34,12 @@ target_link_libraries(VersionDownloadTool PRIVATE Qt6::Core Qt6::Widgets Qt6::Ne
 set_target_properties(VersionDownloadTool PROPERTIES
     WIN32_EXECUTABLE TRUE
 )
+
+include(CTest)
+if(BUILD_TESTING)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    add_executable(download_tests tests/download_tests.cpp src/core/DownloadTask.cpp src/core/DownloadManager.cpp)
+    target_link_libraries(download_tests PRIVATE Qt6::Core Qt6::Network Qt6::Test)
+    target_include_directories(download_tests PRIVATE src)
+    add_test(NAME download_tests COMMAND download_tests)
+endif()

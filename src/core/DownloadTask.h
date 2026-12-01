@@ -30,6 +30,8 @@ private:
     int m_attempt = 0;
     QString m_writeError;
     void drain();
+    bool m_headChecked = false;
+    QTimer *m_retryTimer = nullptr;
     QNetworkAccessManager *m_manager = nullptr;
     qint64 m_lastReceived = 0;
     bool m_canceled = false;
