@@ -13,8 +13,14 @@ void DownloadManager::start(const QList<RemoteFileItem> &items, const QString &l
     if (running_) return;
     running_ = true;
     verifySsl_ = verifySsl;
-    concurrency_ = qBound(1, concurrency, 6);
-    network_.clearAccessCache();
+    concurrency_ = qBound(1, concurrency, MaxConcurrency);
+    // Qt HTTP/1.x permits six simultaneous requests per host per manager.
+    // Pool managers and assign each at most six active file tasks.
+    const int poolSize = (qMin(concurrency_, int(items.size())) + 5) / 6;
+    while (networks_.size() < poolSize)
+        networks_.append(new QNetworkAccessManager(this));
+    networkLoads_.clear();
+    for (auto *network : networks_) network->clearAccessCache();
     items_ = items;
     localRoot_ = localRoot;
     currentIndex_ = -1;
@@ -57,7 +63,13 @@ void DownloadManager::startNext() {
             continue;
         }
         destinations_.insert(key);
-        auto *task = new DownloadTask(items_[row], localRoot_, &network_, this, verifySsl_);
+        QNetworkAccessManager *network = nullptr;
+        for (auto *candidate : networks_) {
+            if (networkLoads_.value(candidate) < 6) { network = candidate; break; }
+        }
+        Q_ASSERT(network);
+        ++networkLoads_[network];
+        auto *task = new DownloadTask(items_[row], localRoot_, network, this, verifySsl_);
         active_.insert(row, task);
         emit currentRowChanged(row);
         emit rowStatusChanged(row, QStringLiteral("下载中"), 0);
@@ -70,7 +82,7 @@ void DownloadManager::startNext() {
             stats_.downloadedBytes += delta;
             if (delta > 0) { bytesSinceLastTick_ += delta; rowBytes_[row] += delta; }
         });
-        connect(task, &DownloadTask::finished, this, [this, row, task](bool ok, const QString &msg, bool skipped) {
+        connect(task, &DownloadTask::finished, this, [this, row, task, network](bool ok, const QString &msg, bool skipped) {
             if (skipped) {
                 ++stats_.skippedFiles;
                 if (items_[row].size > 0) stats_.downloadedBytes += items_[row].size;
@@ -84,6 +96,7 @@ void DownloadManager::startNext() {
             emit rowStatusChanged(row, skipped ? QStringLiteral("已存在") : ok ? QStringLiteral("完成") : stopped_ ? QStringLiteral("已停止") : QStringLiteral("失败"), ok ? 100 : 0);
             emit logMessage(QStringLiteral("%1：%2").arg(items_[row].relativePath, msg));
             active_.remove(row);
+            --networkLoads_[network];
             task->deleteLater();
             emitStatistics();
             QTimer::singleShot(0, this, &DownloadManager::startNext);

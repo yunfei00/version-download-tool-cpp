@@ -153,7 +153,9 @@ void MainWindow::setupUi() {
     verifySsl_ = new QCheckBox(QStringLiteral("验证 SSL 证书"), configGroup);
     verifySsl_->setToolTip(QStringLiteral("关闭校验可能导致中间人攻击，仅用于可信内部服务器"));
     concurrency_ = new QSpinBox(configGroup);
-    concurrency_->setRange(1, 6);
+    concurrency_->setRange(1, DownloadManager::MaxConcurrency);
+    concurrency_->setMinimumWidth(100);
+    concurrency_->setMinimumHeight(30);
     options->addWidget(verifySsl_);
     options->addWidget(new QLabel(QStringLiteral("并发文件数"), configGroup));
     options->addWidget(concurrency_);

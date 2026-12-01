@@ -14,6 +14,7 @@ class DownloadTask;
 class DownloadManager : public QObject {
     Q_OBJECT
 public:
+    static constexpr int MaxConcurrency = 64;
     struct Statistics {
         int totalFiles = 0;
         int finishedFiles = 0;
@@ -49,7 +50,8 @@ private:
     void updateStatisticsTick();
     void emitStatistics();
 
-    QNetworkAccessManager network_;
+    QList<QNetworkAccessManager *> networks_;
+    QHash<QNetworkAccessManager *, int> networkLoads_;
     QList<RemoteFileItem> items_;
     QString localRoot_;
     int currentIndex_ = -1;
