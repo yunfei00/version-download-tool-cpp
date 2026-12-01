@@ -12,7 +12,7 @@ class RemoteScanner : public QObject {
 public:
     explicit RemoteScanner(QObject *parent = nullptr);
 
-    void scan(const QUrl &baseUrl);
+    void scan(const QUrl &baseUrl, bool verifySsl = true);
 
 signals:
     void logMessage(const QString &message);
@@ -34,4 +34,5 @@ private:
     QSet<QString> visitedDirs_;
     QList<RemoteFileItem> items_;
     QUrl baseUrl_;
+    bool verifySsl_ = true;
 };

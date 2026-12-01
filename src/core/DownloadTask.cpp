@@ -6,11 +6,13 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QSslError>
 
-DownloadTask::DownloadTask(const RemoteFileItem &item, const QString &localRoot, QNetworkAccessManager *network, QObject *parent)
-    : QObject(parent), m_item(item), m_localRoot(localRoot), m_manager(network) {}
+DownloadTask::DownloadTask(const RemoteFileItem &item, const QString &localRoot, QNetworkAccessManager *network, QObject *parent, bool verifySsl)
+    : QObject(parent), m_item(item), m_localRoot(localRoot), m_manager(network), m_verifySsl(verifySsl) {}
 
 void DownloadTask::start() {
+    if (m_canceled) { emit finished(false, QStringLiteral("下载已停止"), false); return; }
     const QString target = QDir(m_localRoot).filePath(m_item.relativePath);
     const QString parentDir = QFileInfo(target).path();
     if (!QDir().mkpath(parentDir)) {
@@ -34,6 +36,10 @@ void DownloadTask::start() {
     }
 
     m_reply = m_manager->get(QNetworkRequest(m_item.url));
+    connect(m_reply, &QNetworkReply::sslErrors, this, [this](const QList<QSslError> &errors) {
+        for (const auto &error : errors) emit logMessage(QStringLiteral("SSL: %1").arg(error.errorString()));
+        if (!m_verifySsl) m_reply->ignoreSslErrors();
+    });
     connect(m_reply, &QNetworkReply::readyRead, this, [this]() { m_outputFile.write(m_reply->readAll()); });
     connect(m_reply, &QNetworkReply::downloadProgress, this, [this](qint64 received, qint64 total) {
         const qint64 delta = received - m_lastReceived;

@@ -1,6 +1,9 @@
 #include "mainwindow.h"
 
 #include <QDateTime>
+#include <QCheckBox>
+#include <QSpinBox>
+#include <QSignalBlocker>
 #include <QDir>
 #include <QFileDialog>
 #include <QHeaderView>
@@ -106,7 +109,22 @@ void MainWindow::setupUi() {
     configLayout->addWidget(remoteUrlEdit_);
     configLayout->addWidget(localLabel);
     configLayout->addLayout(localRowLayout);
+    auto *options = new QHBoxLayout;
+    verifySsl_ = new QCheckBox(QStringLiteral("验证 SSL 证书"), configGroup);
+    verifySsl_->setToolTip(QStringLiteral("关闭校验可能导致中间人攻击，仅用于可信内部服务器"));
+    concurrency_ = new QSpinBox(configGroup);
+    concurrency_->setRange(1, 6);
+    options->addWidget(verifySsl_);
+    options->addWidget(new QLabel(QStringLiteral("并发文件数"), configGroup));
+    options->addWidget(concurrency_);
+    options->addStretch();
+    configLayout->addLayout(options);
     configLayout->addLayout(actionRowLayout);
+    connect(verifySsl_, &QCheckBox::toggled, this, [this](bool checked) {
+        saveSettings();
+        if (!checked) appendLog(QStringLiteral("警告：SSL 证书校验已关闭，仅用于可信内部服务器"));
+    });
+    connect(concurrency_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int) { saveSettings(); });
 
     model_ = new DownloadTableModel(this);
     fileTable_ = new QTableView(central);
@@ -152,7 +170,8 @@ void MainWindow::scanVersions() {
     if (!validateInputs(&url)) return;
     model_->setItems({});
     applyState(UiState::Scanning);
-    scanner_->scan(url);
+    saveSettings();
+    scanner_->scan(url, verifySsl_->isChecked());
 }
 
 void MainWindow::startDownload() {
@@ -171,11 +190,13 @@ void MainWindow::startDownload() {
         autoStartDownloadAfterScan_ = true;
         model_->setItems({});
         applyState(UiState::Scanning);
-        scanner_->scan(url);
+        saveSettings();
+    scanner_->scan(url, verifySsl_->isChecked());
         return;
     }
     applyState(UiState::Downloading);
-    downloader_->start(model_->items(), dir);
+    saveSettings();
+    downloader_->start(model_->items(), dir, verifySsl_->isChecked(), concurrency_->value());
 }
 
 void MainWindow::stopDownload() {
@@ -207,7 +228,13 @@ bool MainWindow::validateInputs(QUrl *urlOut) {
     return true;
 }
 
-void MainWindow::applyState(UiState state) { state_ = state; }
+void MainWindow::applyState(UiState state) {
+    state_ = state;
+    const bool busy = state == UiState::Scanning || state == UiState::Downloading || state == UiState::Stopping;
+    for (QWidget *widget : QList<QWidget *>{remoteUrlEdit_, localDirEdit_, chooseDirButton_, scanButton_, downloadButton_, clearButton_, verifySsl_, concurrency_})
+        widget->setEnabled(!busy);
+    stopButton_->setEnabled(state == UiState::Downloading);
+}
 
 void MainWindow::updateStatsUi(const DownloadManager::Statistics &stats) {
     QString totalSize = formatBytes(stats.totalKnownBytes);
@@ -258,12 +285,18 @@ QString MainWindow::formatDuration(qint64 seconds) {
 
 void MainWindow::loadSettings() {
     QSettings s(QStringLiteral("VersionDownloadTool"), QStringLiteral("VersionDownloadTool"));
+    const QSignalBlocker sslBlock(verifySsl_);
+    const QSignalBlocker concurrencyBlock(concurrency_);
+    verifySsl_->setChecked(s.value(QStringLiteral("verifySsl"), true).toBool());
+    concurrency_->setValue(s.value(QStringLiteral("concurrency"), 4).toInt());
     remoteUrlEdit_->setText(s.value(QStringLiteral("remoteUrl")).toString());
     localDirEdit_->setText(s.value(QStringLiteral("localDir")).toString());
 }
 
 void MainWindow::saveSettings() {
     QSettings s(QStringLiteral("VersionDownloadTool"), QStringLiteral("VersionDownloadTool"));
+    s.setValue(QStringLiteral("verifySsl"), verifySsl_->isChecked());
+    s.setValue(QStringLiteral("concurrency"), concurrency_->value());
     s.setValue(QStringLiteral("remoteUrl"), remoteUrlEdit_->text().trimmed());
     s.setValue(QStringLiteral("localDir"), localDirEdit_->text().trimmed());
 }

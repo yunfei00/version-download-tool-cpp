@@ -2,6 +2,7 @@
 
 #include <QNetworkAccessManager>
 #include <QObject>
+#include <QHash>
 #include <QElapsedTimer>
 #include <QTimer>
 
@@ -26,7 +27,7 @@ public:
 
     explicit DownloadManager(QObject *parent = nullptr);
 
-    void start(const QList<RemoteFileItem> &items, const QString &localRoot);
+    void start(const QList<RemoteFileItem> &items, const QString &localRoot, bool verifySsl = true, int concurrency = 4);
     void stop();
     bool isDownloading() const;
     Statistics statistics() const;
@@ -49,7 +50,10 @@ private:
     QString localRoot_;
     int currentIndex_ = -1;
     bool stopped_ = false;
-    DownloadTask *currentTask_ = nullptr;
+    QHash<int, DownloadTask *> active_;
+    bool running_ = false;
+    bool verifySsl_ = true;
+    int concurrency_ = 4;
     Statistics stats_;
     QTimer statsTimer_;
     QElapsedTimer elapsedTimer_;
