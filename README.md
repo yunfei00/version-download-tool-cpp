@@ -44,7 +44,9 @@ cmake --build build --config Release
 详见：
 - [docs/RELEASE.md](docs/RELEASE.md)
 
-仓库已提供 GitHub Actions 工作流，在推送 `v*` tag 后自动构建并发布 `VersionDownloadTool-win64.zip`。
+仓库已提供 GitHub Actions 工作流，在推送 `v*` tag 后自动构建并发布 `VersionDownloadTool-vX.Y.Z-win64.zip`。
 
 ### 下载配置
 支持 1–6 个文件并发（默认 4），单文件不分段。SSL 默认校验，关闭仅用于可信内部服务器。配置及最近地址/目录保留。失败文件可重试。已有文件仅在强 ETag、长度及本地记录一致时跳过。详见 docs/DOWNLOAD-VALIDATION.md。
+
+发布版本由 `vMAJOR.MINOR.PATCH` Git Tag 自动注入 CMake 和 Inno Setup，发布资产文件名包含完整 Tag；安装后的主程序文件名保持不变。

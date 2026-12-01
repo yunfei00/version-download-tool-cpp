@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(VersionDownloadTool VERSION 0.1.0 LANGUAGES CXX)
+set(APP_VERSION "0.3.3" CACHE STRING "Application version (overridden by release tag)")
+project(VersionDownloadTool VERSION ${APP_VERSION} LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -29,6 +30,7 @@ qt_add_executable(VersionDownloadTool
     src/ui/DownloadTableModel.cpp
 )
 
+target_compile_definitions(VersionDownloadTool PRIVATE APP_VERSION="${PROJECT_VERSION}")
 target_link_libraries(VersionDownloadTool PRIVATE Qt6::Core Qt6::Widgets Qt6::Network)
 
 set_target_properties(VersionDownloadTool PROPERTIES

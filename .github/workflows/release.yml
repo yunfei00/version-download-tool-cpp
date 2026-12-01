@@ -16,6 +16,98 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Resolve release version
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -notmatch '^v(\d+\.\d+\.\d+) Dev Command Prompt
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install Qt6
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.7.2"
+          host: windows
+          target: desktop
+          arch: win64_msvc2019_64
+
+      - name: Configure
+        run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DAPP_VERSION=$env:RELEASE_VERSION
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Package with windeployqt
+        shell: pwsh
+        run: |
+          $packageDir = "package"
+          New-Item -ItemType Directory -Force -Path $packageDir | Out-Null
+
+          Copy-Item "build/Release/VersionDownloadTool.exe" -Destination "$packageDir/VersionDownloadTool.exe" -Force
+
+          windeployqt --release --compiler-runtime --dir $packageDir "$packageDir/VersionDownloadTool.exe"
+
+      - name: Validate packaged Qt runtime
+        shell: pwsh
+        run: |
+          $requiredFiles = @(
+            "package/VersionDownloadTool.exe",
+            "package/Qt6Core.dll",
+            "package/Qt6Gui.dll",
+            "package/Qt6Widgets.dll",
+            "package/platforms/qwindows.dll"
+          )
+
+          foreach ($file in $requiredFiles) {
+            if (-not (Test-Path $file)) {
+              Write-Error "Missing required packaged file: $file"
+              exit 1
+            }
+          }
+
+      - name: Archive package
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "package/*" -DestinationPath "$env:RELEASE_BASENAME.zip" -Force
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y
+
+      - name: Build installer with Inno Setup
+        shell: pwsh
+        run: |
+          ISCC.exe "/DAppVersion=$env:RELEASE_VERSION" "/DReleaseBaseName=$env:RELEASE_BASENAME" "installer/VersionDownloadTool.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Validate installer artifact
+        shell: pwsh
+        run: |
+          Write-Host "Listing dist directory"
+          if (Test-Path "dist") {
+            Get-ChildItem dist -Recurse
+          } else {
+            Write-Host "dist directory does not exist"
+          }
+
+          if (-not (Test-Path "dist/$env:RELEASE_BASENAME-Setup.exe")) {
+            Write-Error "Missing installer artifact: dist/$env:RELEASE_BASENAME-Setup.exe"
+            exit 1
+          }
+
+      - name: Upload Release Assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ env.RELEASE_BASENAME }}.zip
+            dist/${{ env.RELEASE_BASENAME }}-Setup.exe
+          fail_on_unmatched_files: true
+) {
+            throw "Expected release tag vMAJOR.MINOR.PATCH, got $tag"
+          }
+          "RELEASE_VERSION=$($Matches[1])" >> $env:GITHUB_ENV
+          "RELEASE_BASENAME=VersionDownloadTool-$tag-win64" >> $env:GITHUB_ENV
+
       - name: Setup MSVC Dev Command Prompt
         uses: ilammy/msvc-dev-cmd@v1
 
@@ -85,8 +177,8 @@ jobs:
             Write-Host "dist directory does not exist"
           }
 
-          if (-not (Test-Path "dist/VersionDownloadTool-Setup.exe")) {
-            Write-Error "Missing installer artifact: dist/VersionDownloadTool-Setup.exe"
+          if (-not (Test-Path "dist/$env:RELEASE_BASENAME-Setup.exe")) {
+            Write-Error "Missing installer artifact: dist/$env:RELEASE_BASENAME-Setup.exe"
             exit 1
           }
 
@@ -95,4 +187,4 @@ jobs:
         with:
           files: |
             VersionDownloadTool-win64.zip
-            dist/VersionDownloadTool-Setup.exe
+            dist/$env:RELEASE_BASENAME-Setup.exe

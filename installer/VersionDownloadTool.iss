@@ -1,10 +1,17 @@
+#ifndef AppVersion
+  #define AppVersion "0.3.3"
+#endif
+#ifndef ReleaseBaseName
+  #define ReleaseBaseName "VersionDownloadTool-v" + AppVersion + "-win64"
+#endif
+
 [Setup]
 AppName=VersionDownloadTool
-AppVersion=0.2.0
+AppVersion={#AppVersion}
 DefaultDirName={autopf}\VersionDownloadTool
 DefaultGroupName=VersionDownloadTool
 OutputDir=..\dist
-OutputBaseFilename=VersionDownloadTool-Setup
+OutputBaseFilename={#ReleaseBaseName}-Setup
 Compression=lzma
 SolidCompression=yes
 
