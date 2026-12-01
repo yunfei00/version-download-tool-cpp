@@ -27,7 +27,9 @@ private:
 
     void requestNextDirectory();
     void handleDirectoryResponse(const QUrl &dirUrl, const QString &relativePrefix, const QByteArray &content);
-    void resolveFileSize(RemoteFileItem &item);
+    void resolveFileSizes();
+    int nextSizeIndex_ = 0;
+    int activeSizeRequests_ = 0;
     static bool isLikelyDirectoryLink(const QString &href);
 
     QNetworkAccessManager network_;

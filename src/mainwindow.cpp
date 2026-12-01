@@ -92,9 +92,12 @@ void MainWindow::setupUi() {
     remoteHistory_ = new QComboBox(configGroup);
     remoteHistory_->setEditable(true);
     remoteUrlEdit_ = remoteHistory_->lineEdit();
-    remoteUrlEdit_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    remoteUrlEdit_->setMinimumWidth(520);
-    remoteUrlEdit_->setFixedHeight(34);
+    remoteHistory_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    remoteHistory_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    remoteHistory_->setMinimumContentsLength(12);
+    remoteHistory_->setMinimumHeight(36);
+    remoteUrlEdit_->setMinimumWidth(0);
+    remoteUrlEdit_->setMinimumHeight(0);
     remoteUrlEdit_->setPlaceholderText(QStringLiteral("http://server/releases/version/"));
     remoteUrlEdit_->setCursorMoveStyle(Qt::LogicalMoveStyle);
 
@@ -102,11 +105,15 @@ void MainWindow::setupUi() {
     localHistory_ = new QComboBox(configGroup);
     localHistory_->setEditable(true);
     localDirEdit_ = localHistory_->lineEdit();
-    localDirEdit_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    localDirEdit_->setMinimumWidth(520);
-    localDirEdit_->setFixedHeight(34);
+    localHistory_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    localHistory_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    localHistory_->setMinimumContentsLength(12);
+    localHistory_->setMinimumHeight(36);
+    localDirEdit_->setMinimumWidth(0);
+    localDirEdit_->setMinimumHeight(0);
     localDirEdit_->setPlaceholderText(QStringLiteral("D:/downloads/version/"));
     chooseDirButton_ = new QPushButton(QStringLiteral("选择目录"), configGroup);
+    chooseDirButton_->setMinimumHeight(36);
 
     auto *localRowLayout = new QHBoxLayout();
     localRowLayout->addWidget(localHistory_, 1);

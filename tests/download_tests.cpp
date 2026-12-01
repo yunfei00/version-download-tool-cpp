@@ -4,6 +4,7 @@
 #include <QTemporaryDir>
 #include <QFile>
 #include "core/DownloadManager.h"
+#include "core/RemoteScanner.h"
 
 class DownloadTests : public QObject {
     Q_OBJECT
@@ -49,6 +50,37 @@ private slots:
         for (const auto &item : items) {
             QFile file(dir.filePath(item.relativePath)); QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(), QByteArray("abc"));
         }
+    }
+    void scanSizes() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, &server, [&]() {
+            while (server.hasPendingConnections()) {
+                auto *socket = server.nextPendingConnection();
+                connect(socket, &QTcpSocket::readyRead, socket, [socket]() {
+                    if (!socket->peek(socket->bytesAvailable()).contains("\r\n\r\n")) return;
+                    const auto request = socket->readAll();
+                    QByteArray body = "<pre><a href=\"a.bin\">a.bin</a> 2026-12-01 12:30 12345\n"
+                        "<a href=\"b.bin\">b.bin</a> 2026-12-01 12:30 1.5M\n"
+                        "<a href=\"c.bin\">c.bin</a>\n</pre>"
+                        "<table><tr><td><a href=\"d.bin\">d.bin</a></td><td>2026-12-01</td><td>42 KB</td></tr></table>";
+                    if (request.startsWith("HEAD ")) socket->write("HTTP/1.1 200 OK\r\nContent-Length: 77\r\nConnection: close\r\n\r\n");
+                    else socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+            }
+        });
+        RemoteScanner scanner;
+        QList<RemoteFileItem> items;
+        bool done = false;
+        connect(&scanner, &RemoteScanner::scanFinished, &scanner, [&](const QList<RemoteFileItem> &result) { items = result; done = true; });
+        scanner.scan(QUrl(QString("http://127.0.0.1:%1/").arg(server.serverPort())));
+        QTRY_VERIFY_WITH_TIMEOUT(done, 15000);
+        QCOMPARE(items.size(), 4);
+        QCOMPARE(items[0].size, qint64(12345));
+        QCOMPARE(items[1].size, qint64(1572864));
+        QCOMPARE(items[2].size, qint64(77));
+        QCOMPARE(items[3].size, qint64(43008));
     }
     void unsafePath() {
         QTemporaryDir dir;

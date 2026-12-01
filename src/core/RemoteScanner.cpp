@@ -3,6 +3,7 @@
 #include <QNetworkReply>
 #include <QSslError>
 #include <QRegularExpression>
+#include <limits>
 
 namespace {
 QString normalizeHref(const QString &href) {
@@ -24,6 +25,8 @@ void RemoteScanner::scan(const QUrl &baseUrl, bool verifySsl) {
     verifySsl_ = verifySsl;
     network_.clearAccessCache();
     items_.clear();
+    nextSizeIndex_ = 0;
+    activeSizeRequests_ = 0;
     pendingDirs_.clear();
     visitedDirs_.clear();
 
@@ -41,8 +44,7 @@ void RemoteScanner::scan(const QUrl &baseUrl, bool verifySsl) {
 
 void RemoteScanner::requestNextDirectory() {
     if (pendingDirs_.isEmpty()) {
-        emit logMessage(QStringLiteral("扫描完成，发现文件数量：%1").arg(items_.size()));
-        emit scanFinished(items_);
+        resolveFileSizes();
         return;
     }
 
@@ -124,26 +126,71 @@ void RemoteScanner::handleDirectoryResponse(const QUrl &dirUrl, const QString &r
         item.relativePath = relativePrefix + item.name;
         item.size = -1;
 
-        const QString trailing = match.captured(3);
-        QRegularExpression sizeRegex(QStringLiteral(R"((?:^|\s)(\d+(?:\.\d+)?)\s*([KMGT]?B)(?=\s|$))"), QRegularExpression::CaseInsensitiveOption);
-        QRegularExpressionMatchIterator sizeMatches = sizeRegex.globalMatch(trailing);
-        QRegularExpressionMatch sizeMatch;
-        while (sizeMatches.hasNext()) sizeMatch = sizeMatches.next();
+        // Apache/nginx preformatted listings and HTML table listings.
+        QString trailing = match.captured(3);
+        const int afterAnchor = match.capturedEnd(2) + 4;
+        const QString tail = html.mid(afterAnchor);
+        static const QRegularExpression tableEnd(QStringLiteral(R"(</tr\s*>)"), QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression nextAnchor(QStringLiteral(R"(<a\s)"), QRegularExpression::CaseInsensitiveOption);
+        const auto rowEnd = tableEnd.match(tail);
+        const auto next = nextAnchor.match(tail);
+        if (rowEnd.hasMatch() && (!next.hasMatch() || rowEnd.capturedStart() < next.capturedStart())) {
+            trailing = tail.left(rowEnd.capturedStart());
+            trailing.replace(QRegularExpression(QStringLiteral("<[^>]+>")), QStringLiteral(" "));
+        }
+        trailing.replace(QStringLiteral("&nbsp;"), QStringLiteral(" "));
+        static const QRegularExpression sizeRegex(
+            QStringLiteral(R"((?:^|\s)(\d+(?:\.\d+)?)\s*([KMGT](?:i?B)?|B)?\s*$)"),
+            QRegularExpression::CaseInsensitiveOption);
+        const auto sizeMatch = sizeRegex.match(trailing);
         if (sizeMatch.hasMatch()) {
-            double v = sizeMatch.captured(1).toDouble();
+            const QString token = sizeMatch.captured(1);
             const QString unit = sizeMatch.captured(2).toUpper();
-            if (unit == QStringLiteral("KB")) v *= 1024.0;
-            else if (unit == QStringLiteral("MB")) v *= 1024.0 * 1024.0;
-            else if (unit == QStringLiteral("GB")) v *= 1024.0 * 1024.0 * 1024.0;
-            else if (unit == QStringLiteral("TB")) v *= 1024.0 * 1024.0 * 1024.0 * 1024.0;
-            item.size = static_cast<qint64>(v);
+            // Unitless integer is bytes; reject unitless decimal and timestamp fragments.
+            if (!unit.isEmpty() || !token.contains('.')) {
+                double value = token.toDouble();
+                if (unit.startsWith('K')) value *= 1024.0;
+                else if (unit.startsWith('M')) value *= 1048576.0;
+                else if (unit.startsWith('G')) value *= 1073741824.0;
+                else if (unit.startsWith('T')) value *= 1099511627776.0;
+                if (value >= 0 && value < double(std::numeric_limits<qint64>::max()))
+                    item.size = static_cast<qint64>(value);
+            }
         }
 
         items_.append(item);
     }
 }
 
-void RemoteScanner::resolveFileSize(RemoteFileItem &) {}
+void RemoteScanner::resolveFileSizes() {
+    while (activeSizeRequests_ < 4 && nextSizeIndex_ < items_.size()) {
+        const int index = nextSizeIndex_++;
+        if (items_[index].size >= 0) continue;
+        ++activeSizeRequests_;
+        QNetworkRequest request(items_[index].url);
+        request.setTransferTimeout(10000);
+        request.setRawHeader("Accept-Encoding", "identity");
+        auto *reply = network_.head(request);
+        connect(reply, &QNetworkReply::sslErrors, this, [this, reply](const QList<QSslError> &errors) {
+            for (const auto &error : errors) emit logMessage(error.errorString());
+            if (!verifySsl_) reply->ignoreSslErrors();
+        });
+        connect(reply, &QNetworkReply::finished, this, [this, reply, index]() {
+            bool ok = false;
+            const auto size = reply->header(QNetworkRequest::ContentLengthHeader).toLongLong(&ok);
+            if (reply->error() == QNetworkReply::NoError &&
+                reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200 && ok && size >= 0)
+                items_[index].size = size;
+            reply->deleteLater();
+            --activeSizeRequests_;
+            resolveFileSizes();
+        });
+    }
+    if (activeSizeRequests_ == 0 && nextSizeIndex_ >= items_.size()) {
+        emit logMessage(QStringLiteral("扫描完成，发现文件数量：%1").arg(items_.size()));
+        emit scanFinished(items_);
+    }
+}
 
 bool RemoteScanner::isLikelyDirectoryLink(const QString &href) {
     return href.endsWith('/');
